@@ -379,7 +379,10 @@ async function openAsset(uuid) {
         $("#dc-fields").innerHTML = dcFields(asset.dublin_core);
         toast("Saved");
       } catch {
-        if (version === drawerVersion) toast("Could not save changes. Please try again.", "err");
+        // A lost reply may follow a successful write. On the next explicit
+        // save, retry these fields even if the user restored their old values.
+        for (const key of Object.keys(body)) delete saved[key];
+        if (version === drawerVersion) toast("Could not confirm save. Check the asset or retry.", "err");
       } finally {
         save.disabled = false;
       }

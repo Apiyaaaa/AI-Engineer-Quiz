@@ -179,7 +179,7 @@ def test_save_failure_keeps_the_draft_for_retry(page):
     page.locator("#e-title").fill("Retry me")
     page.route("**/api/assets/" + card.get_attribute("data-uuid"), lambda r: r.fulfill(status=503), times=1)
     page.locator("#d-save").click()
-    expect(page.locator("#toast")).to_contain_text("Could not save", timeout=2000)
+    expect(page.locator("#toast")).to_contain_text("Could not confirm save", timeout=2000)
     expect(page.locator("#e-title")).to_have_value("Retry me")
     page.locator("#d-save").click()
     expect(page.locator(".detail-title")).to_have_text("Retry me")
