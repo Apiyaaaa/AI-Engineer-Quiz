@@ -127,3 +127,35 @@ def test_page_bounds(client):
     for params in ({"limit": 0}, {"limit": -1}, {"limit": 201}, {"offset": -1},
                    {"offset": 2**63}, {"limit": "abc"}):
         assert client.get(LIST, params=params).status_code == 422
+
+
+def test_edits_are_visible_in_search_and_export(client):
+    upload = client.post(LIST, files={"files": ("notes.txt", b"sample", "text/plain")})
+    uuid = upload.json()["created"][0]["uuid"]
+    url = f"{LIST}/{uuid}"
+
+    def check(present, **filters):
+        expected = [uuid] if present else []
+        assert [row["uuid"] for row in list_page(client, **filters)["items"]] == expected
+        rows = export_rows(client, **filters)
+        assert [row["uuid"] for row in rows] == expected
+        return rows
+
+    assert client.patch(url, json={"title": "Shipyard", "description": "Barge"}).is_success
+    check(True, q="shipyard")
+    check(True, q="barge")
+    new = {"title": '码头, "Harbor"', "description": DESCRIPTION}
+    assert client.patch(url, json=new).is_success
+    check(False, q="shipyard")
+    check(False, q="barge")
+    assert check(True, q="harbor")[0]["title"] == new["title"]
+    assert check(True, q="西码头")[0]["description"] == DESCRIPTION
+
+    assert client.post(f"{url}/tags", json={"name": "Launch/NY"}).is_success
+    check(True, q="launch")
+    assert json.loads(check(True, tag="launch/ny")[0]["tags"]) == ["launch/ny"]
+    check(False, exclude_tag="launch/ny")
+    assert client.delete(f"{url}/tags/launch%2Fny").is_success
+    check(False, q="launch")
+    check(False, tag="launch/ny")
+    assert json.loads(check(True, exclude_tag="launch/ny")[0]["tags"]) == []
