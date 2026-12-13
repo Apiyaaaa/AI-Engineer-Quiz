@@ -54,6 +54,8 @@ def test_intersection_and_tag_boundaries(client, catalog):
     excluded = list_page(client, exclude_tag=["internal", "DRAFT", "draft"])
     assert excluded["total"] == 19
     assert ids[-1] in {a["uuid"] for a in excluded["items"]}  # no tags
+    assert list_page(client, **dict(filters, exclude_tag=["internal"]))["total"] == 14
+    assert list_page(client, **dict(filters, media_type="document"))["items"][0]["uuid"] == ids[20]
 
 
 def test_fts_and_collection(client, catalog):
@@ -64,6 +66,23 @@ def test_fts_and_collection(client, catalog):
     assert list_page(client, q=' *"harb?! ')["total"] == 20
     assert list_page(client, q='*-"()')["total"] == 0
     assert list_page(client, q="西码头")["items"][0]["uuid"] == ids[0]
+    assert list_page(client, status="deleted")["total"] == 21
+
+
+@pytest.mark.parametrize("sort", ["oldest", "newest"])
+def test_tied_pages(client, catalog, sort):
+    filters, ids = catalog
+    filters["sort"] = sort
+    expected = [ids[i - 1] for i in OLDEST]
+    if sort == "newest":
+        expected.reverse()
+    actual = []
+    for offset, size in [(0, 5), (5, 5), (10, 3), (15, 0)]:
+        page = list_page(client, **filters, limit=5, offset=offset)
+        assert page["total"] == len(expected)
+        assert len(page["items"]) == size
+        actual.extend(a["uuid"] for a in page["items"])
+    assert actual == expected
 
 
 def test_page_bounds(client):

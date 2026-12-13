@@ -6,21 +6,20 @@ Three complementary modes over one catalog:
   * filter   - faceted structured filters (media type, tag, status, dates)
   * semantic - embedding cosine ranking ("natural language" / more-like-this)
 
-Facet counts are returned alongside results so the UI can render a live,
-drill-down sidebar.
+Facet counts describe the whole active library, not the filtered result.
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Optional, Sequence
 
 from . import ai
 from .db import get_conn
 
 SORTS = {
-    "newest": "a.created_at DESC",
-    "oldest": "a.created_at ASC",
-    "name": "a.title ASC",
-    "largest": "a.size DESC",
+    "newest": "a.created_at DESC, a.id DESC",
+    "oldest": "a.created_at ASC, a.id ASC",
+    "name": "a.title ASC, a.id ASC",
+    "largest": "a.size DESC, a.id DESC",
 }
 
 
@@ -30,60 +29,83 @@ def _fts_query(q: str) -> str:
     return " ".join(f'"{t}"*' for t in terms)
 
 
+def _tag_names(values: str | Sequence[str]) -> list[str]:
+    if isinstance(values, str):
+        values = [values]
+    return sorted({name.strip().lower() for name in values if name.strip()})
+
+
+def _keyword_query(
+    *,
+    q: str = "",
+    media_type: Optional[str] = None,
+    tag: str | Sequence[str] = (),
+    exclude_tag: Sequence[str] = (),
+    collection_id: Optional[int] = None,
+    sort: str = "newest",
+) -> tuple[str, list, str]:
+    """Build the common FROM/WHERE, bindings and stable order for active assets.
+
+    Bind only in WHERE, in predicate order. Membership subqueries keep one
+    outer row per asset even when several tags match.
+    """
+    where = ["a.status = 'active'"]
+    params = []
+    if q.strip():
+        terms = _fts_query(q)
+        if terms:
+            where.append("a.id IN (SELECT rowid FROM asset_fts WHERE asset_fts MATCH ?)")
+            params.append(terms)
+        else:
+            where.append("0")  # Punctuation alone is not a valid MATCH expression.
+    if media_type:
+        where.append("a.media_type = ?")
+        params.append(media_type)
+    if collection_id is not None:
+        where.append("a.id IN (SELECT asset_id FROM collection_assets WHERE collection_id = ?)")
+        params.append(collection_id)
+
+    required = _tag_names(tag)
+    excluded = _tag_names(exclude_tag)
+    tags = """FROM asset_tags at JOIN tags t ON t.id = at.tag_id
+              WHERE at.asset_id = a.id AND t.name IN ({})"""
+    if required:
+        # Both tags.name and (asset_id, tag_id) are unique.
+        matching = tags.format(", ".join("?" for _ in required))
+        where.append(f"(SELECT COUNT(*) {matching}) = ?")
+        params.extend([*required, len(required)])
+    if excluded:
+        matching = tags.format(", ".join("?" for _ in excluded))
+        where.append(f"NOT EXISTS (SELECT 1 {matching})")
+        params.extend(excluded)
+
+    source = "FROM assets a WHERE " + " AND ".join(where)
+    return source, params, SORTS.get(sort, SORTS["newest"])
+
+
 def search(
     *,
     q: str = "",
     media_type: Optional[str] = None,
-    tag: Optional[str] = None,
-    collection_id: Optional[int] = None,
-    status: str = "active",
-    sort: str = "newest",
     mode: str = "keyword",
     limit: int = 60,
     offset: int = 0,
+    **filters,
 ) -> dict:
-    conn = get_conn()
-
-    # Semantic mode ranks the candidate pool by embedding similarity.
     if mode == "semantic" and q.strip():
-        return _semantic_search(q, media_type, status, limit, offset)
+        return _semantic_search(q, media_type, "active", limit, offset)
 
-    where = ["a.status = ?"]
-    params: list = [status]
-    join = ""
-
-    if q.strip():
-        join += " JOIN asset_fts f ON f.rowid = a.id"
-        where.append("asset_fts MATCH ?")
-        params.append(_fts_query(q))
-    if media_type:
-        where.append("a.media_type = ?")
-        params.append(media_type)
-    if tag:
-        join += (" JOIN asset_tags at ON at.asset_id = a.id"
-                 " JOIN tags t ON t.id = at.tag_id AND t.name = ?")
-        params.append(tag.lower())
-    if collection_id:
-        join += " JOIN collection_assets ca ON ca.asset_id = a.id AND ca.collection_id = ?"
-        params.append(collection_id)
-
-    where_sql = " AND ".join(where)
-    order = "bm25(asset_fts)" if q.strip() else SORTS.get(sort, SORTS["newest"])
-
-    total = conn.execute(
-        f"SELECT COUNT(*) AS c FROM assets a{join} WHERE {where_sql}", params
-    ).fetchone()["c"]
-
+    conn = get_conn()
+    source, params, order = _keyword_query(q=q, media_type=media_type, **filters)
+    total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
     rows = conn.execute(
-        f"""SELECT a.* FROM assets a{join} WHERE {where_sql}
-            ORDER BY {order} LIMIT ? OFFSET ?""",
+        f"SELECT a.* {source} ORDER BY {order} LIMIT ? OFFSET ?",
         [*params, limit, offset],
-    ).fetchall()
-
+    )
     return {
         "total": total,
         "items": [_card(dict(r)) for r in rows],
-        "facets": _facets(status),
+        "facets": _facets("active"),
         "mode": mode,
     }
 
