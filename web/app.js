@@ -457,7 +457,18 @@ async function uploadFiles(files) {
 
 // ---------- collections ----------
 function renderCollections(collections) {
-  setOptions($("#collection"), collections.map(c => [c.id, c.name]));
+  const select = $("#collection");
+  const previous = select.selectedOptions[0];
+  setOptions(select, collections.map(c => [c.id, c.name]));
+  // A deleted collection must not silently turn a restricted export into a
+  // library-wide export. Keep the old ID until the user changes the filter.
+  if (previous?.value && !select.value) {
+    if (!previous.disabled) previous.text += " (unavailable)";
+    previous.disabled = true;
+    select.add(previous);
+    select.value = previous.value;
+    showFilters();
+  }
   $("#collection-list").innerHTML = collections.map(c =>
     `<div class="collection-card" data-id="${c.id}"><span class="n">${esc(c.name)}</span><span class="muted">${c.asset_count} assets</span><span class="muted">${esc(c.description||"")}</span></div>`).join("")
     || '<p class="muted">No collections yet.</p>';
