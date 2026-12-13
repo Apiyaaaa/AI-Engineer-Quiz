@@ -276,22 +276,28 @@ def test_restore_initial_value_after_save_reply_is_lost(page):
     assert submitted == [{"title": "Unconfirmed title"}, {"title": original}]
 
 
+def delete_demo_collection(page):
+    auth = page.request.post(page.url + "api/auth/login", data={
+        "username": config.admin_user, "password": config.admin_password,
+    }).json()
+    headers = {"Authorization": "Bearer " + auth["token"]}
+    url = page.url + "api/collections"
+    original, = page.request.get(url, headers=headers).json()["collections"]
+    assert page.request.delete(f"{url}/{original['id']}", headers=headers).ok
+    return headers, original
+
+
 def test_removed_collection_does_not_silently_broaden_export(page):
     login(page)
     collection = page.locator("#collection")
     collection.select_option(label="Harbor launch")
-    cid = collection.input_value()
+    selected = collection.input_value()
     expect(page.locator("#match-count")).to_have_text("1–10 of 20 assets")
     page.locator("#grid .card").first.click()
     page.locator("#tag-add").fill("reviewed")
 
     # Another editor deletes the selected collection while the drawer is open.
-    auth = page.request.post(page.url + "api/auth/login", data={
-        "username": config.admin_user, "password": config.admin_password,
-    }).json()
-    response = page.request.delete(page.url + "api/collections/" + cid,
-                                   headers={"Authorization": "Bearer " + auth["token"]})
-    assert response.ok
+    delete_demo_collection(page)
     with delay_first(page, "**/api/collections") as capture:
         page.locator("#tag-form button").click()
         expect(page.locator("#match-count")).to_have_text("0 assets")
@@ -301,7 +307,34 @@ def test_removed_collection_does_not_silently_broaden_export(page):
     assert download(page) == []
     page.locator("#sort").select_option("oldest")
     assert download(page) == []
-    assert collection.input_value() == cid
+    assert collection.input_value() == selected
     expect(page.locator("#chips")).to_contain_text("Harbor launch (unavailable)")
     page.locator("#chips button").click()
     assert len(download(page)) == 21
+
+
+def test_recreated_collection_requires_explicit_selection(page):
+    login(page)
+    page.locator("#collection").select_option(label="Harbor launch")
+    expect(page.locator("#match-count")).to_have_text("1–10 of 20 assets")
+    headers, old = delete_demo_collection(page)
+    url = page.url + "api/collections"
+    new = page.request.post(url, headers=headers, data={"name": old["name"]}).json()
+    assert new["id"] == old["id"] and new["uuid"] != old["uuid"]
+    items = page.request.get(page.url + "api/assets", headers=headers).json()["items"]
+    outsider = next(item["uuid"] for item in items if item["title"] == "Harbor 18")
+    assert page.request.post(f"{url}/{new['id']}/assets", headers=headers,
+                             data={"uuids": [outsider]}).ok
+
+    # Download from the previously visible page, then query again before options refresh.
+    assert download(page) == []
+    page.locator("#sort").select_option("oldest")
+    expect(page.locator("#match-count")).to_have_text("0 assets")
+    assert download(page) == []
+
+    # After options refresh, the old chip stays distinct even for the same display name.
+    page.locator('[data-view="collections"]').click()
+    expect(page.locator("#chips")).to_contain_text("Harbor launch (unavailable)")
+    page.locator(".collection-card").filter(has_text="Harbor launch").click()
+    expect(page.locator("#match-count")).to_have_text("1 asset")
+    assert [r["uuid"] for r in download(page)] == [outsider]

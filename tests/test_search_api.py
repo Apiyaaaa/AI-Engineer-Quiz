@@ -85,6 +85,26 @@ def test_fts_and_collection(client, catalog):
     assert list_page(client, status="deleted")["total"] == 21
 
 
+def test_collection_uuid_pins_list_and_csv_to_the_selected_collection(client, catalog):
+    filters, ids = catalog
+    original = client.get("/api/collections").json()["collections"][0]
+    chosen = dict(filters, collection_uuid=original["uuid"])
+    del chosen["collection_id"]
+    assert list_page(client, **chosen) == list_page(client, **filters)
+    assert export_rows(client, **chosen) == export_rows(client, **filters)
+
+    client.delete(f"/api/collections/{original['id']}").raise_for_status()
+    new = client.post("/api/collections", json={"name": original["name"]}).json()
+    assert new["id"] == original["id"] and new["uuid"] != original["uuid"]
+    client.post(f"/api/collections/{new['id']}/assets", json={"uuids": [ids[17]]}).raise_for_status()
+    assert list_page(client, **chosen)["total"] == 0
+    assert export_rows(client, **chosen) == []
+    assert export_rows(client, **filters, collection_uuid=original["uuid"]) == []
+    # Numeric callers still address the current collection at this ID.
+    assert [item["uuid"] for item in list_page(client, **filters)["items"]] == [ids[17]]
+    assert [r["uuid"] for r in export_rows(client, **filters)] == [ids[17]]
+
+
 @pytest.mark.parametrize("sort", ["oldest", "newest"])
 def test_tied_pages_match_full_export(client, catalog, sort):
     filters, ids = catalog
