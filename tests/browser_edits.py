@@ -1,5 +1,6 @@
 """Optional Chrome tests. Each test edits a disposable catalog on an ephemeral port."""
 import csv
+import json
 import socket
 import threading
 from contextlib import contextmanager
@@ -203,3 +204,22 @@ def test_saving_one_field_does_not_revert_another_edit(page):
     page.locator("#drawer-close").click()
     row = next(r for r in download(page) if r["uuid"] == uid)
     assert (row["title"], row["description"]) == ("Edited title", "Updated elsewhere")
+
+
+@pytest.mark.parametrize("name", [".", "..", "2026/春季活动", "R&D + #1?"])
+def test_tag_name_round_trip(page, name):
+    login(page)
+    card = page.locator("#grid .card").first
+    uid = card.get_attribute("data-uuid")
+    card.click()
+    page.locator("#e-title").fill("Unsaved title")
+    page.locator("#tag-add").fill(name)
+    page.locator("#tag-form button").click()
+    remove = page.get_by_role("button", name="Remove tag " + name.lower(), exact=True)
+    expect(remove).to_be_visible()
+    remove.click()
+    expect(remove).to_have_count(0, timeout=2500)
+    expect(page.locator("#e-title")).to_have_value("Unsaved title")
+    page.locator("#drawer-close").click()
+    row = next(r for r in download(page) if r["uuid"] == uid)
+    assert json.loads(row["tags"]) == ["approved", "campaign"]
