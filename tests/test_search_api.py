@@ -2,12 +2,14 @@
 import csv
 import io
 import json
+import sqlite3
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
-from keepstack import db
+from keepstack import db, metadata
 from keepstack.app import app
 from keepstack.config import config
 from tests.harbor import DESCRIPTION, make_catalog
@@ -159,3 +161,47 @@ def test_edits_are_visible_in_search_and_export(client):
     check(False, q="launch")
     check(False, tag="launch/ny")
     assert json.loads(check(True, exclude_tag="launch/ny")[0]["tags"]) == []
+
+
+def test_overlapping_edits_publish_complete_search_results(client, monkeypatch):
+    # Hold the first index build after it has read the title and tags.
+    uid = client.post(LIST, files={"files": ("notes.txt", b"notes")}).json()["created"][0]["uuid"]
+    path = f"{LIST}/{uid}"
+    client.patch(path, json={"title": "Shipyard"}).raise_for_status()
+    reading, resume = threading.Event(), threading.Event()
+    original = metadata.metadata_text
+
+    def pause_once(data):
+        if not reading.is_set():
+            reading.set()
+            resume.wait(timeout=5)
+        return original(data)
+
+    monkeypatch.setattr(metadata, "metadata_text", pause_once)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        title = pool.submit(client.patch, path, json={"title": "Bayfront"})
+        try:
+            assert reading.wait(timeout=5)
+            # A reader must still see the complete previous version.
+            during = export_rows(client, q="shipyard")
+            tag = pool.submit(client.post, path + "/tags", json={"name": "shoreteam"})
+        finally:
+            resume.set()
+        title.result(timeout=5).raise_for_status()
+        tag.result(timeout=5).raise_for_status()
+
+    assert [r["title"] for r in during] == ["Shipyard"]
+    for filters in ({"tag": "shoreteam"}, {"q": "shoreteam"}, {"q": "bayfront"}):
+        assert [a["uuid"] for a in list_page(client, **filters)["items"]] == [uid]
+        assert [r["uuid"] for r in export_rows(client, **filters)] == [uid]
+    assert not export_rows(client, q="shipyard")
+
+
+def test_failed_index_write_rolls_back_tag_change(client):
+    uid = client.post(LIST, files={"files": ("notes.txt", b"notes")}).json()["created"][0]["uuid"]
+    path = f"{LIST}/{uid}"
+    # Break only this test's disposable search index, leaving the catalog readable.
+    db.get_conn().execute("DROP TABLE asset_fts")
+    with pytest.raises(sqlite3.OperationalError, match="asset_fts"):
+        client.post(path + "/tags", json={"name": "internal"})
+    assert client.get(path).json()["tags"] == []
