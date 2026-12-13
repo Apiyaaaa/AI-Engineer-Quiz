@@ -58,7 +58,7 @@ $$(".nav-item").forEach(btn => btn.addEventListener("click", () => {
   $$(".view").forEach(v => v.classList.add("hidden"));
   $("#view-" + (view === "library" ? "library" : view)).classList.remove("hidden");
   if (view === "library") loadLibrary();
-  if (view === "collections") loadCollections();
+  if (view === "collections") loadOptions();
   if (view === "dashboard") loadDashboard();
   if (view === "users") loadUsers();
   if (view === "audit") loadAudit();
@@ -71,8 +71,10 @@ let currentPage = 1, searchTimer, pendingSearch, pendingOptions;
 let exportQuery = null, exporting = false;
 
 // The visible controls and two tag sets are the source for both requests.
+function keyword() { return $("#search").value.trim(); }
+
 function filterParams() {
-  const params = new URLSearchParams({ q: $("#search").value, sort: $("#sort").value });
+  const params = new URLSearchParams({ q: keyword(), sort: $("#sort").value });
   if ($("#collection").value) params.set("collection_id", $("#collection").value);
   if ($("#media").value) params.set("media_type", $("#media").value);
   included.forEach(tag => params.append("tag", tag));
@@ -87,27 +89,35 @@ function setOptions(select, values) {
   select.value = current;
 }
 
-function setCollections(collections) {
-  setOptions($("#collection"), collections.map(c => [c.id, c.name]));
-}
-
-async function loadOptions() {
+// The collection cards and filter share one request owner. One failed
+// option source must not prevent the other from populating its controls.
+function loadOptions() {
   pendingOptions?.abort();
   pendingOptions = new AbortController();
   const { signal } = pendingOptions;
-  $("#options-error").classList.add("hidden");
-  try {
-    const [collections, tags] = await Promise.all([
-      api("/api/collections", { signal }), api("/api/tags", { signal }),
-    ]);
+  const error = $("#options-error");
+  error.classList.add("hidden");
+
+  api("/api/collections", { signal }).then(({ collections }) => {
+    if (!signal.aborted) renderCollections(collections);
+  }).catch(() => {
     if (signal.aborted) return;
-    setCollections(collections.collections);
-    const options = tags.tags.map(t => [t.name, t.name]);
+    error.classList.remove("hidden");
+    const retry = document.createElement("button");
+    retry.className = "btn";
+    retry.textContent = "Could not load collections. Retry";
+    retry.onclick = loadOptions;
+    $("#collection-list").replaceChildren(retry);
+  });
+
+  api("/api/tags", { signal }).then(({ tags }) => {
+    if (signal.aborted) return;
+    const options = tags.map(t => [t.name, t.name]);
     setOptions($("#include-tag"), options);
     setOptions($("#exclude-tag"), options);
-  } catch {
-    if (!signal.aborted) $("#options-error").classList.remove("hidden");
-  }
+  }).catch(() => {
+    if (!signal.aborted) error.classList.remove("hidden");
+  });
 }
 
 function showFilters() {
@@ -121,7 +131,7 @@ function showFilters() {
     button.onclick = () => { remove(); loadLibrary(); };
     chips.append(button);
   }
-  const query = $("#search").value.trim();
+  const query = keyword();
   if (query) chip("Search: " + query, () => { $("#search").value = ""; });
   for (const select of [$("#collection"), $("#media")]) {
     if (select.value) chip(select.selectedOptions[0].text, () => { select.value = ""; });
@@ -402,10 +412,9 @@ async function uploadFiles(files) {
 }
 
 // ---------- collections ----------
-async function loadCollections() {
-  const data = await api("/api/collections");
-  setCollections(data.collections);
-  $("#collection-list").innerHTML = data.collections.map(c =>
+function renderCollections(collections) {
+  setOptions($("#collection"), collections.map(c => [c.id, c.name]));
+  $("#collection-list").innerHTML = collections.map(c =>
     `<div class="collection-card" data-id="${c.id}"><span class="n">${esc(c.name)}</span><span class="muted">${c.asset_count} assets</span><span class="muted">${esc(c.description||"")}</span></div>`).join("")
     || '<p class="muted">No collections yet.</p>';
   $$("#collection-list .collection-card").forEach(card => card.addEventListener("click", () => {
@@ -415,7 +424,7 @@ async function loadCollections() {
 }
 $("#btn-new-collection").addEventListener("click", async () => {
   const name = prompt("Collection name"); if (!name) return;
-  await api("/api/collections", { json: { name } }); loadCollections();
+  await api("/api/collections", { json: { name } }); loadOptions();
 });
 
 // ---------- dashboard ----------
