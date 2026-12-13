@@ -35,12 +35,13 @@ def page(tmp_path, monkeypatch, browser):
         server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
         worker = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         worker.start()
-        tab = browser.new_page()
+        context = browser.new_context()
+        tab = context.new_page()
         try:
             tab.goto(f"http://127.0.0.1:{sock.getsockname()[1]}")
             yield tab
         finally:
-            tab.close()
+            context.close()
             server.should_exit = True
             worker.join(timeout=5)
             assert not worker.is_alive()
@@ -64,25 +65,30 @@ def download(page):
 def delay_first(page, pattern):
     """Get the real response now, deliver it only after the next user action."""
     held = []
+    response = None
 
     def handle(route):
         if held:
             route.continue_()
         else:
-            held.append((route, route.fetch()))
+            held.append(route)
+
+    def capture():
+        nonlocal response
+        response = held[0].fetch()
+        assert response.ok
 
     page.route(pattern, handle)
-    yield
-    route, response = held[0]
-    assert response.ok
-    route.fulfill(response=response)
+    yield capture
+    held[0].fulfill(response=response)
     page.wait_for_load_state("networkidle")
     page.unroute(pattern, handle)
 
 
 def test_late_options_do_not_clear_a_new_collection(page):
-    with delay_first(page, "**/api/collections"):
+    with delay_first(page, "**/api/collections") as capture:
         login(page)
+        capture()
         page.locator('[data-view="collections"]').click()
         page.locator(".collection-card").first.wait_for()
         page.on("dialog", lambda dialog: dialog.accept("Empty launch"))
@@ -117,3 +123,83 @@ def test_failed_tag_options_leave_collections_usable(page):
     page.locator("#include-tag").select_option("approved")
     expect(page.locator("#chips")).to_contain_text("Harbor launch")
     expect(page.locator("#options-error")).to_be_hidden()
+
+
+@pytest.mark.parametrize("delayed", ["open", "save", "continue typing"])
+def test_delayed_detail_never_replaces_a_newer_draft(page, delayed):
+    login(page)
+    cards = page.locator("#grid .card")
+    uid = cards.first.get_attribute("data-uuid")
+    title = page.locator("#e-title")
+    cards.first.click()
+    expect(title).to_have_value("Harbor 02")
+    if delayed == "open":
+        page.locator("#drawer-close").click()
+    with delay_first(page, f"**/api/assets/{uid}") as capture:
+        with page.expect_request(f"**/api/assets/{uid}"):
+            if delayed == "open":
+                cards.first.click()
+            else:
+                title.fill("Saved first title")
+                page.locator("#d-save").click()
+        capture()
+        if delayed != "continue typing":
+            page.locator("#drawer-close").click()
+            cards.nth(1).click()
+            expect(title).to_have_value("Harbor 22")
+        title.fill("Newer draft")
+    assert title.input_value() == "Newer draft"
+    expect(title).to_be_focused()
+
+
+def test_title_edit_preserves_multiline_description(page):
+    login(page)
+    card = page.locator("#grid .card").first
+    uid = card.get_attribute("data-uuid")
+    card.click()
+    description = '\n港口, "西码头"\n第二行'
+    page.locator("#e-description").fill(description)
+    for edit in ("description", "title"):
+        if edit == "title":
+            card.click()
+            page.locator("#e-title").fill("Renamed harbor")
+        with page.expect_response(lambda r: r.request.method == "PATCH"):
+            page.locator("#d-save").click()
+        expect(page.locator("#e-description")).to_be_visible()
+        page.locator("#drawer-close").click()
+        row = next(r for r in download(page) if r["uuid"] == uid)
+        assert row["description"] == description
+
+
+def test_save_failure_keeps_the_draft_for_retry(page):
+    login(page)
+    card = page.locator("#grid .card").first
+    card.click()
+    page.locator("#e-title").fill("Retry me")
+    page.route("**/api/assets/" + card.get_attribute("data-uuid"), lambda r: r.fulfill(status=503), times=1)
+    page.locator("#d-save").click()
+    expect(page.locator("#toast")).to_contain_text("Could not save", timeout=2000)
+    expect(page.locator("#e-title")).to_have_value("Retry me")
+    page.locator("#d-save").click()
+    expect(page.locator(".detail-title")).to_have_text("Retry me")
+
+
+def test_saving_one_field_does_not_revert_another_edit(page):
+    login(page)
+    card = page.locator("#grid .card").first
+    uid = card.get_attribute("data-uuid")
+    card.click()
+    page.locator("#e-title").fill("Edited title")
+    # A second editor updates only the description while this form is open.
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.locator(f'.card[data-uuid="{uid}"]').click()
+    other.locator("#e-description").fill("Updated elsewhere")
+    other.locator("#d-save").click()
+    expect(other.locator("#toast")).to_contain_text("Saved")
+    other.close()
+    page.locator("#d-save").click()
+    expect(page.locator("#toast")).to_contain_text("Saved")
+    page.locator("#drawer-close").click()
+    row = next(r for r in download(page) if r["uuid"] == uid)
+    assert (row["title"], row["description"]) == ("Edited title", "Updated elsewhere")
