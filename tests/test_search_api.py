@@ -1,4 +1,7 @@
 """Exercise the HTTP boundary, including authentication and real FTS updates."""
+import csv
+import io
+import json
 import threading
 
 import pytest
@@ -7,9 +10,10 @@ from fastapi.testclient import TestClient
 from keepstack import db
 from keepstack.app import app
 from keepstack.config import config
-from tests.harbor import make_catalog
+from tests.harbor import DESCRIPTION, make_catalog
 
 LIST = "/api/assets"
+EXPORT = "/api/assets/export.csv"
 # Expected positions in the fixture, oldest first. Check against this independent
 # sequence so that two equally wrong implementations cannot pass by agreeing.
 OLDEST = [3, 1, *range(4, 14), 2]
@@ -43,6 +47,16 @@ def list_page(client, **params):
     return response.json()
 
 
+def export_rows(client, **params):
+    response = client.get(EXPORT, params=params)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in response.headers["content-disposition"]
+    rows = csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"), newline=""))
+    assert rows.fieldnames == ["uuid", "title", "description", "filename", "media_type", "tags", "created_at"]
+    return list(rows)
+
+
 def test_intersection_and_tag_boundaries(client, catalog):
     filters, ids = catalog
     matches = list_page(client, **filters)
@@ -70,7 +84,7 @@ def test_fts_and_collection(client, catalog):
 
 
 @pytest.mark.parametrize("sort", ["oldest", "newest"])
-def test_tied_pages(client, catalog, sort):
+def test_tied_pages_match_full_export(client, catalog, sort):
     filters, ids = catalog
     filters["sort"] = sort
     expected = [ids[i - 1] for i in OLDEST]
@@ -83,6 +97,30 @@ def test_tied_pages(client, catalog, sort):
         assert len(page["items"]) == size
         actual.extend(a["uuid"] for a in page["items"])
     assert actual == expected
+    exported = export_rows(client, **filters, limit=5, offset=5)
+    assert [row["uuid"] for row in exported] == actual
+    first = next(row for row in exported if row["uuid"] == ids[0])
+    assert first["description"] == DESCRIPTION
+    assert json.loads(first["tags"]) == ["approved", "campaign", '海报, "春季"']
+
+
+def test_export_requires_login_and_keeps_header_on_empty_results(client):
+    assert export_rows(client, q="nothing") == []
+    client.headers.pop("Authorization")
+    assert client.get(EXPORT).status_code == 401
+
+
+def test_export_is_not_capped_by_max_page_size(client):
+    conn = db.get_conn()
+    conn.executemany(
+        """INSERT INTO assets (uuid, filename, storage_key, sha256, created_at, updated_at)
+           VALUES (?, 'sample.txt', 'sample', 'sample', '2026-01-01', '2026-01-01')""",
+        [(str(i),) for i in range(405)],
+    )
+    conn.commit()
+    rows = export_rows(client, sort="oldest")
+    assert [r["uuid"] for r in rows] == [str(i) for i in range(405)]
+    assert json.loads(rows[-1]["tags"]) == []
 
 
 def test_page_bounds(client):

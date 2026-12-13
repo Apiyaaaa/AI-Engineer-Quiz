@@ -10,7 +10,10 @@ Facet counts describe the whole active library, not the filtered result.
 """
 from __future__ import annotations
 
-from typing import Optional, Sequence
+import csv
+import io
+import json
+from typing import Iterator, Optional, Sequence
 
 from . import ai
 from .db import get_conn
@@ -108,6 +111,38 @@ def search(
         "facets": _facets("active"),
         "mode": mode,
     }
+
+
+def export_csv(**filters) -> Iterator[str]:
+    """Stream the ordered result, fetching all tag names in one query per batch."""
+    source, params, order = _keyword_query(**filters)
+    conn = get_conn()
+    rows = conn.execute(
+        f"""SELECT a.id, a.uuid, a.title, a.description, a.filename, a.media_type, a.created_at
+            {source} ORDER BY {order}""", params,
+    )
+    output = io.StringIO(newline="")
+    output.write("\ufeff")  # UTF-8 signature for spreadsheet applications.
+    writer = csv.writer(output)
+    writer.writerow(["uuid", "title", "description", "filename", "media_type", "tags", "created_at"])
+    yield output.getvalue()
+
+    while batch := rows.fetchmany(200):
+        names = {row["id"]: [] for row in batch}
+        marks = ", ".join("?" for _ in batch)
+        for asset_id, name in conn.execute(
+            f"""SELECT at.asset_id, t.name FROM asset_tags at JOIN tags t ON t.id = at.tag_id
+                WHERE at.asset_id IN ({marks}) ORDER BY at.asset_id, t.name""", list(names),
+        ):
+            names[asset_id].append(name)
+
+        output.seek(0)
+        output.truncate()
+        for row in batch:
+            tags = json.dumps(names[row["id"]], ensure_ascii=False)
+            writer.writerow([row["uuid"], row["title"], row["description"], row["filename"],
+                             row["media_type"], tags, row["created_at"]])
+        yield output.getvalue()
 
 
 def _semantic_search(q, media_type, status, limit, offset) -> dict:
