@@ -256,6 +256,13 @@ $("#drawer-close").addEventListener("click", closeDrawer);
 $(".drawer-backdrop").addEventListener("click", closeDrawer);
 function closeDrawer() { drawer.classList.add("hidden"); document.body.classList.remove("modal-open"); }
 
+function tagPills(tags, canEdit) {
+  return tags.map(t => `
+    <span class="tag ${t.source === "ai" ? "ai" : ""}">${esc(t.name)}
+      ${canEdit ? `<button class="rm" data-tag="${esc(t.name)}" aria-label="Remove tag ${esc(t.name)}">&times;</button>` : ""}
+    </span>`).join("");
+}
+
 async function openAsset(uuid) {
   drawer.classList.remove("hidden");
   document.body.classList.add("modal-open");
@@ -294,8 +301,11 @@ async function openAsset(uuid) {
 
     <div class="detail-section"><h4>Tags</h4>
       <div class="tag-row" id="tag-row">
-        ${d.tags.map(t => `<span class="tag ${t.source==='ai'?'ai':''}">${esc(t.name)}${canEdit?`<span class="rm" data-tag="${esc(t.name)}">&times;</span>`:""}</span>`).join("")}
-        ${canEdit?`<input class="tag-add" id="tag-add" placeholder="+ add tag">`:""}
+        <div id="tag-list">${tagPills(d.tags, canEdit)}</div>
+        ${canEdit ? `<form id="tag-form">
+          <input class="tag-add" id="tag-add" aria-label="Tag name" placeholder="Tag name" required>
+          <button class="btn">Add tag</button>
+        </form>` : ""}
       </div></div>
 
     ${sim.items.length?`<div class="detail-section"><h4>Similar assets</h4>
@@ -321,16 +331,33 @@ async function openAsset(uuid) {
       await api("/api/assets/"+uuid, { method: "PATCH", json: body });
       toast("Saved"); openAsset(uuid); loadLibrary(currentPage);
     });
-    $("#tag-add")?.addEventListener("keydown", async (e) => {
-      if (e.key === "Enter" && e.target.value.trim()) {
-        await api("/api/assets/"+uuid+"/tags", { json: { name: e.target.value.trim() } });
-        openAsset(uuid); loadOptions(); loadLibrary(currentPage);
+    // Refresh only this asset's tags, preserving any unsaved metadata edits.
+    const tagList = $("#tag-list"), tagInput = $("#tag-add");
+    const tagUrl = "/api/assets/" + uuid + "/tags";
+    async function changeTag(name, remove) {
+      const buttons = $$("#tag-row button");
+      buttons.forEach(b => { b.disabled = true; });
+      try {
+        if (remove) await api(tagUrl + "/" + encodeURIComponent(name), { method: "DELETE" });
+        else await api(tagUrl, { json: { name } });
+        if (!remove && tagInput.value.trim() === name) tagInput.value = "";
+        loadOptions();
+        loadLibrary(currentPage);
+        const updated = await api("/api/assets/" + uuid);
+        tagList.innerHTML = tagPills(updated.tags, canEdit);
+      } catch {
+        toast("Could not update tags. Check the asset and try again.", "err");
+      } finally {
+        buttons.forEach(b => { b.disabled = false; });
       }
-    });
-    $$("#tag-row .rm").forEach(rm => rm.addEventListener("click", async () => {
-      await api("/api/assets/"+uuid+"/tags/"+encodeURIComponent(rm.dataset.tag), { method: "DELETE" });
-      openAsset(uuid); loadOptions(); loadLibrary(currentPage);
-    }));
+    }
+    $("#tag-form").onsubmit = e => {
+      e.preventDefault();
+      if (tagInput.value.trim()) changeTag(tagInput.value.trim(), false);
+    };
+    tagList.onclick = e => {
+      if (e.target.matches(".rm")) changeTag(e.target.dataset.tag, true);
+    };
     $("#d-share")?.addEventListener("click", async () => {
       const r = await api("/api/shares", { json: { target_type: "asset", target_id: a.id, permission: "download" } });
       await navigator.clipboard?.writeText(r.url).catch(()=>{});

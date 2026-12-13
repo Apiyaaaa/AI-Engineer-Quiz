@@ -186,7 +186,10 @@ button, input, select { font-family: inherit; font-size: inherit; }
   border: 1px solid var(--base-3); border-radius: 999px; padding: 4px var(--s2); font-size: 13px;
 }
 .tag.ai { border-color: var(--accent); color: var(--accent); }
-.tag .rm { cursor: pointer; color: var(--muted); }
+#tag-list { display: contents; }
+#tag-form { display: flex; gap: var(--s1); }
+#tag-form .btn { padding: 6px 10px; font-size: 13px; }
+.tag .rm { cursor: pointer; color: var(--muted); border: none; background: transparent; font-size: 16px; }
 .tag-add { background: var(--base-0); border: 1px dashed var(--base-3); border-radius: 999px; padding: 4px var(--s2); color: var(--text); width: 120px; }
 .similar-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--s2); }
 .similar-strip img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-sm); cursor: pointer; border: 1px solid var(--base-3); }
