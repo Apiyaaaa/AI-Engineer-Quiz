@@ -76,7 +76,7 @@ function keyword() { return $("#search").value.trim(); }
 
 function filterParams() {
   const params = new URLSearchParams({ q: keyword(), sort: $("#sort").value });
-  if ($("#collection").value) params.set("collection_id", $("#collection").value);
+  if ($("#collection").value) params.set("collection_uuid", $("#collection").value);
   if ($("#media").value) params.set("media_type", $("#media").value);
   included.forEach(tag => params.append("tag", tag));
   excluded.forEach(tag => params.append("exclude_tag", tag));
@@ -459,9 +459,9 @@ async function uploadFiles(files) {
 function renderCollections(collections) {
   const select = $("#collection");
   const previous = select.selectedOptions[0];
-  setOptions(select, collections.map(c => [c.id, c.name]));
+  setOptions(select, collections.map(c => [c.uuid, c.name]));
   // A deleted collection must not silently turn a restricted export into a
-  // library-wide export. Keep the old ID until the user changes the filter.
+  // library-wide export. Keep the old UUID until the user changes the filter.
   if (previous?.value && !select.value) {
     if (!previous.disabled) previous.text += " (unavailable)";
     previous.disabled = true;
@@ -470,10 +470,10 @@ function renderCollections(collections) {
     showFilters();
   }
   $("#collection-list").innerHTML = collections.map(c =>
-    `<div class="collection-card" data-id="${c.id}"><span class="n">${esc(c.name)}</span><span class="muted">${c.asset_count} assets</span><span class="muted">${esc(c.description||"")}</span></div>`).join("")
+    `<div class="collection-card" data-uuid="${esc(c.uuid)}"><span class="n">${esc(c.name)}</span><span class="muted">${c.asset_count} assets</span><span class="muted">${esc(c.description||"")}</span></div>`).join("")
     || '<p class="muted">No collections yet.</p>';
   $$("#collection-list .collection-card").forEach(card => card.addEventListener("click", () => {
-    $("#collection").value = card.dataset.id;
+    $("#collection").value = card.dataset.uuid;
     $('.nav-item[data-view="library"]').click();
   }));
 }

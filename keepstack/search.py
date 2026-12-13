@@ -45,6 +45,7 @@ def _keyword_query(
     tag: str | Sequence[str] = (),
     exclude_tag: Sequence[str] = (),
     collection_id: Optional[int] = None,
+    collection_uuid: Optional[str] = None,
     sort: str = "newest",
 ) -> tuple[str, list, str]:
     """Build the common FROM/WHERE, bindings and stable order for active assets.
@@ -64,9 +65,20 @@ def _keyword_query(
     if media_type:
         where.append("a.media_type = ?")
         params.append(media_type)
+    # Numeric IDs can be reused after deletion. Resolve the UI's stable UUID
+    # in the same read as membership, preserving numeric filters for older clients.
+    collection = []
     if collection_id is not None:
-        where.append("a.id IN (SELECT asset_id FROM collection_assets WHERE collection_id = ?)")
+        collection.append("id = ?")
         params.append(collection_id)
+    if collection_uuid is not None:
+        collection.append("uuid = ?")
+        params.append(collection_uuid)
+    if collection:
+        where.append(
+            "a.id IN (SELECT asset_id FROM collection_assets WHERE collection_id = "
+            f"(SELECT id FROM collections WHERE {' AND '.join(collection)}))"
+        )
 
     required = _tag_names(tag)
     excluded = _tag_names(exclude_tag)

@@ -179,11 +179,12 @@ def asset_filters(
     tag: list[str] = Query(default=[]),
     exclude_tag: list[str] = Query(default=[]),
     collection_id: Optional[int] = Query(None, gt=0, le=2**63 - 1),
+    collection_uuid: Optional[str] = None,
     sort: Literal["newest", "oldest", "name", "largest"] = "newest",
 ) -> dict:
     """Repeat tag for all required names and exclude_tag for any forbidden name."""
     return dict(q=q, media_type=media_type, tag=tag, exclude_tag=exclude_tag,
-                collection_id=collection_id, sort=sort)
+                collection_id=collection_id, collection_uuid=collection_uuid, sort=sort)
 
 
 @app.get("/api/assets")
