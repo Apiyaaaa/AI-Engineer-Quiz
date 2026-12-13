@@ -391,7 +391,7 @@ async function openAsset(uuid) {
       const buttons = $$("#tag-row button");
       buttons.forEach(b => { b.disabled = true; });
       try {
-        if (remove) await api(tagUrl + "/" + encodeURIComponent(name), { method: "DELETE" });
+        if (remove) await api(tagUrl + "?" + new URLSearchParams({ name }), { method: "DELETE" });
         else await api(tagUrl, { json: { name } });
         if (!remove && tagInput.value.trim() === name) tagInput.value = "";
         loadOptions();
