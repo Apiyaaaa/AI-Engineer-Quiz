@@ -223,3 +223,23 @@ def test_tag_name_round_trip(page, name):
     page.locator("#drawer-close").click()
     row = next(r for r in download(page) if r["uuid"] == uid)
     assert json.loads(row["tags"]) == ["approved", "campaign"]
+
+
+def test_finished_download_cannot_reenable_export_after_a_failed_search(page):
+    login(page)
+    search = page.get_by_role("searchbox")
+    search.fill("harbor")
+    expect(page.locator("#match-count")).to_have_text("1–10 of 20 assets")
+    page.route("**/api/assets?q=skyline&*", lambda r: r.fulfill(status=503), times=1)
+    with page.expect_download() as first:
+        with delay_first(page, "**/api/assets/export.csv?*") as capture:
+            with page.expect_request("**/api/assets/export.csv?*"):
+                page.locator("#export").click()
+            capture()
+            search.fill("skyline")
+            expect(page.locator("#load-error")).to_be_visible()
+    with first.value.path().open(encoding="utf-8-sig", newline="") as file:
+        assert len(list(csv.DictReader(file))) == 20
+    expect(page.locator("#export")).to_be_disabled()
+    page.locator("#retry").click()
+    assert [row["title"] for row in download(page)] == ["Skyline 19"]

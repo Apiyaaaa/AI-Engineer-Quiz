@@ -205,3 +205,45 @@ def test_failed_index_write_rolls_back_tag_change(client):
     with pytest.raises(sqlite3.OperationalError, match="asset_fts"):
         client.post(path + "/tags", json={"name": "internal"})
     assert client.get(path).json()["tags"] == []
+
+
+def test_combined_membership_tracks_tag_edits(client, catalog):
+    filters, ids = catalog
+    # Harbor 16 starts with "campaigning", not the required "campaign".
+    uid = ids[15]
+    tags = f"{LIST}/{uid}/tags"
+    expected = [ids[i - 1] for i in reversed(OLDEST)]
+
+    def verify(matches):
+        page = list_page(client, **filters)
+        assert page["total"] == len(matches)
+        assert [a["uuid"] for a in page["items"]] == matches
+        assert [r["uuid"] for r in export_rows(client, **filters)] == matches
+
+    added = [expected[0], uid, *expected[1:]]  # after Harbor 02, before the other ties
+    verify(expected)
+    client.post(tags, json={"name": " Campaign "}).raise_for_status()
+    verify(added)
+    client.post(tags, json={"name": "Internal"}).raise_for_status()
+    verify(expected)
+    client.delete(tags, params={"name": "internal"}).raise_for_status()
+    verify(added)
+    client.delete(tags, params={"name": "approved"}).raise_for_status()
+    verify(expected)
+
+
+def test_removing_a_word_from_one_field_keeps_other_fts_sources(client):
+    upload = client.post(LIST, files={"files": ("harbor_01.txt", b"notes")})
+    uid = upload.json()["created"][0]["uuid"]
+    path = f"{LIST}/{uid}"
+    field = client.post("/api/custom-fields", json={"key": "site", "label": "Site"}).json()["id"]
+    client.put(f"{path}/custom/{field}", json={"value": "Northgate"}).raise_for_status()
+    client.patch(path, json={"title": "Harbor", "alt_text": "Windlass"}).raise_for_status()
+    client.patch(path, json={"title": ""}).raise_for_status()
+    # Each prefix now occurs only in the filename, alt text or custom field.
+    terms = " harb?! wind north "
+    assert [a["uuid"] for a in list_page(client, q=terms)["items"]] == [uid]
+    assert [r["uuid"] for r in export_rows(client, q=terms)] == [uid]
+    client.put(f"{path}/custom/{field}", json={"value": "South"}).raise_for_status()
+    assert list_page(client, q=terms)["total"] == 0
+    assert export_rows(client, q=terms) == []
