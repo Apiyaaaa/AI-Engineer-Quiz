@@ -68,7 +68,7 @@ $$(".nav-item").forEach(btn => btn.addEventListener("click", () => {
 const PAGE_SIZE = 10;
 const included = new Set(), excluded = new Set();
 let currentPage = 1, searchTimer, pendingSearch, pendingOptions;
-let readyToExport = false, exporting = false;
+let exportQuery = null, exporting = false;
 
 // The visible controls and two tag sets are the source for both requests.
 function filterParams() {
@@ -77,7 +77,7 @@ function filterParams() {
   if ($("#media").value) params.set("media_type", $("#media").value);
   included.forEach(tag => params.append("tag", tag));
   excluded.forEach(tag => params.append("exclude_tag", tag));
-  return params;
+  return params.toString();
 }
 
 function setOptions(select, values) {
@@ -159,7 +159,7 @@ function loadLibrary(page = 1, delay = 0) {
   pendingSearch = new AbortController();
   currentPage = page;
   showFilters();
-  readyToExport = false;
+  exportQuery = null;
   $("#previous").disabled = $("#next").disabled = $("#export").disabled = true;
   $("#match-count").textContent = "Loading…";
   $("#page").textContent = "";
@@ -171,22 +171,23 @@ function loadLibrary(page = 1, delay = 0) {
 }
 
 async function fetchPage(page, signal) {
-  const params = filterParams();
+  const query = filterParams();
   const offset = (page - 1) * PAGE_SIZE;
-  params.set("offset", offset);
-  params.set("limit", PAGE_SIZE);
   try {
-    const { items, total, facets } = await api("/api/assets?" + params, { signal });
+    const url = `/api/assets?${query}&offset=${offset}&limit=${PAGE_SIZE}`;
+    const { items, total, facets } = await api(url, { signal });
     if (signal.aborted) return;
     const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (page > pages) return loadLibrary(pages); // Last match on this page was removed.
     renderFacets(facets);
     renderGrid(items);
-    $("#match-count").textContent = total ? `${offset + 1}–${offset + items.length} of ${total} assets` : "0 assets";
+    $("#match-count").textContent = total === 1 ? "1 asset" :
+      total ? `${offset + 1}–${offset + items.length} of ${total} assets` : "0 assets";
     $("#page").textContent = `${page} / ${pages}`;
     $("#previous").disabled = page === 1;
     $("#next").disabled = page === pages;
-    readyToExport = true;
+    // Pin the download to the query that produced the visible page.
+    exportQuery = query;
     $("#export").disabled = exporting;
   } catch {
     if (signal.aborted) return;
@@ -201,7 +202,8 @@ $("#export").onclick = async () => {
   button.disabled = true;
   button.textContent = "Exporting…";
   try {
-    const response = await api("/api/assets/export.csv?" + filterParams());
+    const response = await api("/api/assets/export.csv?" + exportQuery);
+    if (!response.headers.get("content-type")?.startsWith("text/csv")) throw new Error("Expected CSV");
     const file = await response.blob();
     const link = document.createElement("a");
     link.href = URL.createObjectURL(file);
@@ -213,7 +215,7 @@ $("#export").onclick = async () => {
   } finally {
     exporting = false;
     button.textContent = "Export all (CSV)";
-    button.disabled = !readyToExport;
+    button.disabled = exportQuery === null;
   }
 };
 
