@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import Iterator
 
 from .config import config
@@ -198,18 +198,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS asset_fts USING fts5(
 _local = threading.local()
 
 
+def _connect() -> sqlite3.Connection:
+    config.ensure_dirs()
+    conn = sqlite3.connect(config.db_path, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
 def get_conn() -> sqlite3.Connection:
-    """One connection per thread (SQLite connections are not thread-safe)."""
+    """One connection per thread for short, synchronous operations."""
     conn = getattr(_local, "conn", None)
     if conn is None:
-        config.ensure_dirs()
-        conn = sqlite3.connect(config.db_path, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA busy_timeout = 5000")
-        _local.conn = conn
+        conn = _local.conn = _connect()
     return conn
+
+
+@contextmanager
+def read_snapshot() -> Iterator[sqlite3.Connection]:
+    """One read transaction per response, independent of worker-thread reuse."""
+    with closing(_connect()) as conn:
+        conn.execute("BEGIN")
+        yield conn
 
 
 @contextmanager

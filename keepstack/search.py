@@ -16,7 +16,7 @@ import json
 from typing import Iterator, Optional, Sequence
 
 from . import ai
-from .db import get_conn
+from .db import get_conn, read_snapshot
 
 SORTS = {
     "newest": "a.created_at DESC, a.id DESC",
@@ -98,25 +98,30 @@ def search(
     if mode == "semantic" and q.strip():
         return _semantic_search(q, media_type, "active", limit, offset)
 
-    conn = get_conn()
     source, params, order = _keyword_query(q=q, media_type=media_type, **filters)
-    total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
-    rows = conn.execute(
-        f"SELECT a.* {source} ORDER BY {order} LIMIT ? OFFSET ?",
-        [*params, limit, offset],
-    )
-    return {
-        "total": total,
-        "items": [_card(dict(r)) for r in rows],
-        "facets": _facets("active"),
-        "mode": mode,
-    }
+    with read_snapshot() as conn:
+        total = conn.execute(f"SELECT COUNT(*) {source}", params).fetchone()[0]
+        rows = conn.execute(
+            f"SELECT a.* {source} ORDER BY {order} LIMIT ? OFFSET ?",
+            [*params, limit, offset],
+        )
+        return {
+            "total": total,
+            "items": [_card(dict(r)) for r in rows],
+            "facets": _facets(conn, "active"),
+            "mode": mode,
+        }
 
 
 def export_csv(**filters) -> Iterator[str]:
     """Stream the ordered result, fetching all tag names in one query per batch."""
     source, params, order = _keyword_query(**filters)
-    conn = get_conn()
+    # A generator may resume on a different worker or yield to a new request.
+    with read_snapshot() as conn:
+        yield from _csv_batches(conn, source, params, order)
+
+
+def _csv_batches(conn, source, params, order) -> Iterator[str]:
     rows = conn.execute(
         f"""SELECT a.id, a.uuid, a.title, a.description, a.filename, a.media_type, a.created_at
             {source} ORDER BY {order}""", params,
@@ -167,7 +172,7 @@ def _semantic_search(q, media_type, status, limit, offset) -> dict:
         card = _card(dict(r))
         card["score"] = round(score, 4)
         items.append(card)
-    return {"total": len(scored), "items": items, "facets": _facets(status), "mode": "semantic"}
+    return {"total": len(scored), "items": items, "facets": _facets(conn, status), "mode": "semantic"}
 
 
 def more_like(asset_id: int, limit: int = 12) -> list[dict]:
@@ -190,8 +195,7 @@ def more_like(asset_id: int, limit: int = 12) -> list[dict]:
     return out
 
 
-def _facets(status: str) -> dict:
-    conn = get_conn()
+def _facets(conn, status: str) -> dict:
     media = conn.execute(
         "SELECT media_type, COUNT(*) c FROM assets WHERE status = ? GROUP BY media_type ORDER BY c DESC",
         (status,),
