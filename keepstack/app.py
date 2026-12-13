@@ -253,7 +253,7 @@ def update_asset(uuid: str, request: Request, body: dict = Body(...),
         vals.extend([now_iso(), a["id"]])
         with transaction() as conn:
             conn.execute(f"UPDATE assets SET {', '.join(sets)} WHERE id = ?", vals)
-        ingest.reindex_fts(a["id"])
+            ingest.write_fts(conn, a["id"])
         ingest.reindex_embedding(a["id"])
         log("asset.update", user=user, target_type="asset", target_id=uuid,
             detail=",".join(body.keys()), ip=client_ip(request))
@@ -317,7 +317,7 @@ def add_tag(uuid: str, request: Request, body: dict = Body(...),
         tid = conn.execute("SELECT id FROM tags WHERE name = ?", (name,)).fetchone()["id"]
         conn.execute("INSERT OR IGNORE INTO asset_tags (asset_id, tag_id, source) VALUES (?,?,?)",
                      (a["id"], tid, "manual"))
-    ingest.reindex_fts(a["id"])
+        ingest.write_fts(conn, a["id"])
     ingest.reindex_embedding(a["id"])
     log("tag.add", user=user, target_type="asset", target_id=uuid, detail=name)
     return {"ok": True}
@@ -330,7 +330,7 @@ def remove_tag(uuid: str, name: str, user: dict = Depends(require_role("contribu
         conn.execute(
             "DELETE FROM asset_tags WHERE asset_id = ? AND tag_id = "
             "(SELECT id FROM tags WHERE name = ?)", (a["id"], name.lower()))
-    ingest.reindex_fts(a["id"])
+        ingest.write_fts(conn, a["id"])
     return {"ok": True}
 
 
@@ -638,7 +638,7 @@ def set_custom_value(uuid: str, field_id: int, body: dict = Body(...),
             "INSERT INTO asset_custom_values (asset_id, field_id, value) VALUES (?,?,?) "
             "ON CONFLICT(asset_id, field_id) DO UPDATE SET value = excluded.value",
             (a["id"], field_id, body.get("value")))
-    ingest.reindex_fts(a["id"])
+        ingest.write_fts(conn, a["id"])
     return {"ok": True}
 
 

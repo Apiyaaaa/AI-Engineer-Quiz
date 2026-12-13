@@ -10,6 +10,7 @@ here, once, at upload time.
 from __future__ import annotations
 
 import json
+import sqlite3
 import uuid as uuidlib
 from typing import BinaryIO, Optional
 
@@ -33,8 +34,14 @@ def _set_tags(conn, asset_id: int, tags: list[tuple[str, float]], source: str) -
 
 
 def reindex_fts(asset_id: int) -> None:
-    """Rebuild the FTS row for an asset from its current state."""
-    conn = get_conn()
+    """Standalone rebuilds must reserve the writer before reading a snapshot."""
+    with transaction() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        write_fts(conn, asset_id)
+
+
+def write_fts(conn: sqlite3.Connection, asset_id: int) -> None:
+    """Replace the index row inside the caller's write transaction."""
     a = conn.execute("SELECT * FROM assets WHERE id = ?", (asset_id,)).fetchone()
     if not a:
         return
@@ -61,7 +68,6 @@ def reindex_fts(asset_id: int) -> None:
             a["filename"] or "", " ".join(tags), meta_text, " ".join(custom),
         ),
     )
-    conn.commit()
 
 
 def reindex_embedding(asset_id: int) -> None:
