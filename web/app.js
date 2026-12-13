@@ -36,6 +36,7 @@ $("#login-form").addEventListener("submit", async (e) => {
 });
 $("#btn-logout").addEventListener("click", logout);
 function logout() {
+  closeDrawer();
   clearTimeout(searchTimer);
   pendingSearch?.abort();
   pendingOptions?.abort();
@@ -264,9 +265,14 @@ function renderFacets(facets) {
 
 // ---------- asset detail drawer ----------
 const drawer = $("#drawer");
+let drawerVersion = 0;
 $("#drawer-close").addEventListener("click", closeDrawer);
 $(".drawer-backdrop").addEventListener("click", closeDrawer);
-function closeDrawer() { drawer.classList.add("hidden"); document.body.classList.remove("modal-open"); }
+function closeDrawer() {
+  drawerVersion++;
+  drawer.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+}
 
 function tagPills(tags, canEdit) {
   return tags.map(t => `
@@ -275,15 +281,29 @@ function tagPills(tags, canEdit) {
     </span>`).join("");
 }
 
+function dcFields(dc) {
+  return Object.entries(dc).filter(([, value]) => value).map(([key, value]) =>
+    `<div class="field-row"><span class="k">${esc(key)}</span><span class="v">${esc(value)}</span></div>`
+  ).join("");
+}
+
 async function openAsset(uuid) {
+  const version = ++drawerVersion;
   drawer.classList.remove("hidden");
   document.body.classList.add("modal-open");
   $("#drawer-body").innerHTML = '<p class="muted">Loading...</p>';
-  const [d, meta, sim] = await Promise.all([
-    api("/api/assets/" + uuid),
-    api("/api/assets/" + uuid + "/metadata"),
-    api("/api/assets/" + uuid + "/similar"),
-  ]);
+  let d, meta, sim;
+  try {
+    [d, meta, sim] = await Promise.all([
+      api("/api/assets/" + uuid),
+      api("/api/assets/" + uuid + "/metadata"),
+      api("/api/assets/" + uuid + "/similar"),
+    ]);
+  } catch {
+    if (version === drawerVersion) $("#drawer-body").textContent = "Could not load asset. Please reopen it.";
+    return;
+  }
+  if (version !== drawerVersion) return;
   const a = d.asset;
   const canEdit = ["admin","editor","contributor"].includes(state.user.role);
   const preview = a.media_type === "image"
@@ -303,7 +323,7 @@ async function openAsset(uuid) {
     ${canEdit ? `<div class="detail-section"><h4>Edit metadata</h4>
       <div class="edit-grid">
         <label>Title<input id="e-title" value="${esc(a.title)}"></label>
-        <label>Description<textarea id="e-description" rows="2">${esc(a.description)}</textarea></label>
+        <label>Description<textarea id="e-description" rows="2"></textarea></label>
         <label>Alt text (accessibility)<input id="e-alt_text" value="${esc(a.alt_text)}"></label>
         <label>Creator<input id="e-dc_creator" value="${esc(a.dc_creator)}"></label>
         <label>Rights / license<input id="e-rights_statement" value="${esc(a.rights_statement)}"></label>
@@ -324,7 +344,7 @@ async function openAsset(uuid) {
       <div class="similar-strip">${sim.items.slice(0,8).map(s=>`<img src="/api/assets/${s.uuid}/thumb" data-uuid="${s.uuid}" title="${esc(s.title)}">`).join("")}</div></div>`:""}
 
     <div class="detail-section"><h4>Dublin Core</h4>
-      ${Object.entries(dc).filter(([,v])=>v).map(([k,v])=>`<div class="field-row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join("")}
+      <div id="dc-fields">${dcFields(dc)}</div>
       <div class="btn-row"><a class="btn btn-ghost" href="/oai?verb=GetRecord&metadataPrefix=oai_dc&identifier=oai::${a.uuid}" target="_blank">View OAI-PMH XML</a></div>
     </div>
 
@@ -337,12 +357,33 @@ async function openAsset(uuid) {
   // wire detail actions
   $$("#drawer-body .similar-strip img").forEach(img => img.addEventListener("click", () => openAsset(img.dataset.uuid)));
   if (canEdit) {
-    $("#d-save")?.addEventListener("click", async () => {
-      const body = {};
-      ["title","description","alt_text","dc_creator","rights_statement","retention_until"].forEach(f => { const el = $("#e-"+f); if (el) body[f] = el.value; });
-      await api("/api/assets/"+uuid, { method: "PATCH", json: body });
-      toast("Saved"); openAsset(uuid); loadLibrary(currentPage);
-    });
+    // HTML parsing drops a leading newline directly inside a textarea.
+    $("#e-description").value = a.description ?? "";
+    const fields = $$(".edit-grid input, .edit-grid textarea");
+    const values = () => Object.fromEntries(fields.map(el => [el.id.slice(2), el.value]));
+    let saved = values();
+    const save = $("#d-save");
+    save.onclick = async () => {
+      const draft = values();
+      const body = Object.fromEntries(Object.entries(draft).filter(([key, value]) => value !== saved[key]));
+      if (!Object.keys(body).length) return;
+      save.disabled = true;
+      try {
+        const { asset } = await api("/api/assets/" + uuid, { method: "PATCH", json: body });
+        loadLibrary(currentPage);
+        if (version !== drawerVersion) return;
+        // Only update the read-only preview. The user may already be typing again.
+        saved = draft;
+        $(".detail-title").textContent = asset.title;
+        $(".detail-preview").alt = asset.alt_text || asset.title;
+        $("#dc-fields").innerHTML = dcFields(asset.dublin_core);
+        toast("Saved");
+      } catch {
+        if (version === drawerVersion) toast("Could not save changes. Please try again.", "err");
+      } finally {
+        save.disabled = false;
+      }
+    };
     // Refresh only this asset's tags, preserving any unsaved metadata edits.
     const tagList = $("#tag-list"), tagInput = $("#tag-add");
     const tagUrl = "/api/assets/" + uuid + "/tags";
@@ -358,7 +399,7 @@ async function openAsset(uuid) {
         const updated = await api("/api/assets/" + uuid);
         tagList.innerHTML = tagPills(updated.tags, canEdit);
       } catch {
-        toast("Could not update tags. Check the asset and try again.", "err");
+        if (version === drawerVersion) toast("Could not update tags. Check the asset and try again.", "err");
       } finally {
         buttons.forEach(b => { b.disabled = false; });
       }
