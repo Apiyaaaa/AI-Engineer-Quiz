@@ -243,3 +243,65 @@ def test_finished_download_cannot_reenable_export_after_a_failed_search(page):
     expect(page.locator("#export")).to_be_disabled()
     page.locator("#retry").click()
     assert [row["title"] for row in download(page)] == ["Skyline 19"]
+
+
+def test_restore_initial_value_after_save_reply_is_lost(page):
+    login(page)
+    card = page.locator("#grid .card").first
+    uid = card.get_attribute("data-uuid")
+    card.click()
+    title = page.locator("#e-title")
+    original = title.input_value()
+    title.fill("Unconfirmed title")
+    submitted = []
+
+    def lose_first_reply(route):
+        if route.request.method != "PATCH":
+            return route.continue_()
+        submitted.append(route.request.post_data_json)
+        if len(submitted) == 1:
+            assert route.fetch().json()["asset"]["title"] == "Unconfirmed title"
+            return route.abort()
+        route.continue_()
+
+    page.route("**/api/assets/" + uid, lose_first_reply)
+    page.locator("#d-save").click()
+    expect(page.locator("#toast")).to_contain_text("Could not")
+    title.fill(original)
+    page.locator("#d-save").click()
+    expect(page.locator("#d-save")).to_be_enabled()
+    page.locator("#drawer-close").click()
+    row = next(r for r in download(page) if r["uuid"] == uid)
+    assert row["title"] == original
+    assert submitted == [{"title": "Unconfirmed title"}, {"title": original}]
+
+
+def test_removed_collection_does_not_silently_broaden_export(page):
+    login(page)
+    collection = page.locator("#collection")
+    collection.select_option(label="Harbor launch")
+    cid = collection.input_value()
+    expect(page.locator("#match-count")).to_have_text("1–10 of 20 assets")
+    page.locator("#grid .card").first.click()
+    page.locator("#tag-add").fill("reviewed")
+
+    # Another editor deletes the selected collection while the drawer is open.
+    auth = page.request.post(page.url + "api/auth/login", data={
+        "username": config.admin_user, "password": config.admin_password,
+    }).json()
+    response = page.request.delete(page.url + "api/collections/" + cid,
+                                   headers={"Authorization": "Bearer " + auth["token"]})
+    assert response.ok
+    with delay_first(page, "**/api/collections") as capture:
+        page.locator("#tag-form button").click()
+        expect(page.locator("#match-count")).to_have_text("0 assets")
+        capture()
+        page.locator("#drawer-close").click()
+
+    assert download(page) == []
+    page.locator("#sort").select_option("oldest")
+    assert download(page) == []
+    assert collection.input_value() == cid
+    expect(page.locator("#chips")).to_contain_text("Harbor launch (unavailable)")
+    page.locator("#chips button").click()
+    assert len(download(page)) == 21

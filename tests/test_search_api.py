@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi.testclient import TestClient
 
-from keepstack import db, metadata
+from keepstack import db, metadata, search
 from keepstack.app import app
 from keepstack.config import config
 from tests.harbor import DESCRIPTION, make_catalog
@@ -247,3 +247,34 @@ def test_removing_a_word_from_one_field_keeps_other_fts_sources(client):
     client.put(f"{path}/custom/{field}", json={"value": "South"}).raise_for_status()
     assert list_page(client, q=terms)["total"] == 0
     assert export_rows(client, q=terms) == []
+
+
+@pytest.mark.parametrize("size", [250, 450])
+def test_slow_export_does_not_pin_later_queries(client, size):
+    # One worker can start another request while a previous download is paused.
+    with db.transaction() as conn:
+        conn.execute("INSERT INTO tags (id, name) VALUES (1, 'approved')")
+        conn.executemany(
+            """INSERT INTO assets (id, uuid, filename, storage_key, sha256, created_at, updated_at)
+               VALUES (?, ?, 'sample.txt', 'sample', 'sample', '2026-01-01', '2026-01-01')""",
+            [(i, str(i)) for i in range(1, size + 1)],
+        )
+        conn.execute("INSERT INTO asset_tags (asset_id, tag_id) SELECT id, 1 FROM assets")
+
+    def parse(text):
+        return list(csv.DictReader(io.StringIO(text.lstrip("\ufeff"), newline="")))
+
+    filters = dict(tag=["approved"], sort="oldest")
+    slow = search.export_csv(**filters)
+    header, first = next(slow), next(slow)
+    assert len(parse(header + first)) == 200
+    # The HTTP write runs on another connection and finishes before both new reads.
+    client.delete(f"{LIST}/205/tags", params={"name": "approved"}).raise_for_status()
+    current = search.search(**filters, offset=204, limit=1)
+    fresh = parse("".join(search.export_csv(**filters)))
+    original = parse(header + first + "".join(slow))
+
+    assert (current["total"], current["items"][0]["uuid"]) == (size - 1, "206")
+    assert len(fresh) == size - 1 and all(row["uuid"] != "205" for row in fresh)
+    assert len(original) == size
+    assert all("approved" in json.loads(row["tags"]) for row in original)
